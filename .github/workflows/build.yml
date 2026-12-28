@@ -30,6 +30,17 @@ jobs:
             flutter create . --platforms=android --org com.example
           fi
 
+      - name: Ensure INTERNET permission and cleartext config
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+              sed -i 's/<manifest/<manifest/' "$MANIFEST"
+              sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>
+    <application/' "$MANIFEST"
+            fi
+          fi
+
       - name: Install dependencies
         run: flutter pub get
 

@@ -16,7 +16,6 @@ class VideoGeneratorScreen extends StatefulWidget {
 }
 
 class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
-  // رابط خادم Render الخاص بك (بدون شرطة مائلة في النهاية)
   static const String baseUrl = 'https://video-generation-dhv5.onrender.com';
 
   final TextEditingController _promptController = TextEditingController();
@@ -54,7 +53,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
       _isGenerating = true;
       _errorMessage = null;
       _videoUrl = null;
-      _statusMessage = 'جاري إرسال الطلب إلى الخادم...';
+      _statusMessage = 'جاري فحص الاتصال وإرسال الطلب إلى الخادم...';
     });
 
     try {
@@ -64,7 +63,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'prompt': prompt}),
           )
-          .timeout(const Duration(seconds: 60));
+          .timeout(const Duration(seconds: 90));
 
       final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
 
@@ -82,6 +81,13 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
       });
 
       _startPolling(jobId);
+    } on SocketException catch (e) {
+      setState(() {
+        _isGenerating = false;
+        _statusMessage = null;
+        _errorMessage =
+            'تعذر حل اسم الخادم أو الوصول للشبكة (DNS/Internet): ${e.message}. جرّب بيانات الجوال أو تفعيل Private DNS (dns.google).';
+      });
     } catch (e) {
       setState(() {
         _isGenerating = false;
