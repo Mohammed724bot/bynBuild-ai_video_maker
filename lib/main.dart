@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'screens/video_generator_screen.dart';
+import 'video_generator_screen.dart';
 
 void main() {
-  runApp(const AiVideoApp());
+  runApp(const AiVideoMakerApp());
 }
 
-class AiVideoApp extends StatelessWidget {
-  const AiVideoApp({super.key});
+class AiVideoMakerApp extends StatelessWidget {
+  const AiVideoMakerApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -15,7 +15,10 @@ class AiVideoApp extends StatelessWidget {
       title: 'صانع الفيديو بالذكاء الاصطناعي',
       debugShowCheckedModeBanner: false,
       locale: const Locale('ar', 'SA'),
-      supportedLocales: const [Locale('ar', 'SA')],
+      supportedLocales: const [
+        Locale('ar', 'SA'),
+        Locale('en', 'US'),
+      ],
       localizationsDelegates: const [
         GlobalMaterialLocalizations.delegate,
         GlobalWidgetsLocalizations.delegate,
@@ -23,8 +26,11 @@ class AiVideoApp extends StatelessWidget {
       ],
       theme: ThemeData(
         useMaterial3: true,
-        brightness: Brightness.dark,
-        colorSchemeSeed: Colors.deepPurple,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.deepPurple,
+          brightness: Brightness.dark,
+        ),
+        fontFamily: 'Roboto',
       ),
       home: const VideoGeneratorScreen(),
     );
