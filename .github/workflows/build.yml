@@ -30,19 +30,27 @@ jobs:
             flutter create . --platforms=android --org com.example
           fi
 
-      - name: Ensure INTERNET permission and cleartext config
+      - name: Ensure INTERNET permission safely
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
-              sed -i 's/<manifest/<manifest/' "$MANIFEST"
-              sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>
-    <application/' "$MANIFEST"
-            fi
-          fi
+          python3 - <<'EOF'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              text = manifest.read_text(encoding="utf-8")
+              perm = '    <uses-permission android:name="android.permission.INTERNET"/>'
+              if "android.permission.INTERNET" not in text:
+                  text = text.replace("<application", f"{perm}\n    <application", 1)
+                  manifest.write_text(text, encoding="utf-8")
+              print("=== AndroidManifest.xml ===")
+              print(manifest.read_text(encoding="utf-8"))
+          else:
+              print("AndroidManifest.xml not found")
+          EOF
 
       - name: Install dependencies
-        run: flutter pub get
+        run: |
+          rm -f pubspec.lock
+          flutter pub get
 
       - name: Build APK
         run: flutter build apk --release
