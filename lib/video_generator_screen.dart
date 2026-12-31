@@ -16,13 +16,27 @@ class VideoGeneratorScreen extends StatefulWidget {
 }
 
 class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
-  static const String baseUrl = 'https://video-generation-dhv5.onrender.com';
+  static const String _defaultApiToken =
+      'R8_O5MeZ0md3rGkhL8Re5xMBYVr6laYuCF2vug0B';
+  static const String _envApiToken = String.fromEnvironment(
+    'REPLICATE_API_TOKEN',
+    defaultValue: _defaultApiToken,
+  );
+  static const String _predictionsUrl =
+      'https://api.replicate.com/v1/predictions';
 
   final TextEditingController _promptController = TextEditingController();
+  final TextEditingController _apiTokenController =
+      TextEditingController(text: _envApiToken);
+  final TextEditingController _modelSlugController =
+      TextEditingController(text: 'minimax/video-01');
+  final TextEditingController _versionController = TextEditingController();
+
   VideoPlayerController? _videoController;
 
   bool _isGenerating = false;
   bool _isSaving = false;
+  bool _obscureToken = true;
   String? _statusMessage;
   String? _errorMessage;
   String? _videoUrl;
@@ -33,14 +47,66 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
     _pollingTimer?.cancel();
     _videoController?.dispose();
     _promptController.dispose();
+    _apiTokenController.dispose();
+    _modelSlugController.dispose();
+    _versionController.dispose();
     super.dispose();
+  }
+
+  Map<String, String> _replicateHeaders(String token, {bool preferWait = false}) {
+    final headers = <String, String>{
+      'Authorization': 'Bearer $token',
+      'Content-Type': 'application/json',
+    };
+    if (preferWait) {
+      headers['Prefer'] = 'wait=60';
+    }
+    return headers;
+  }
+
+  Uri _buildCreatePredictionUri(String modelSlug, String version) {
+    if (version.isNotEmpty) {
+      return Uri.parse(_predictionsUrl);
+    }
+    final cleanSlug = modelSlug.trim().replaceAll(RegExp(r'^/+|/+$'), '');
+    if (cleanSlug.contains('/')) {
+      return Uri.parse(
+        'https://api.replicate.com/v1/models/$cleanSlug/predictions',
+      );
+    }
+    return Uri.parse(_predictionsUrl);
+  }
+
+  String? _extractVideoUrl(Map<String, dynamic> data) {
+    final output = data['output'];
+    if (output is String && output.isNotEmpty) return output;
+    if (output is List && output.isNotEmpty) {
+      final first = output.first;
+      if (first is String && first.isNotEmpty) return first;
+    }
+    final direct = data['videoUrl'] ?? data['output_url'] ?? data['url'];
+    if (direct is String && direct.isNotEmpty) return direct;
+    return null;
   }
 
   Future<void> _generateVideo() async {
     final prompt = _promptController.text.trim();
+    final token = _apiTokenController.text.trim();
+    final modelSlug = _modelSlugController.text.trim();
+    final version = _versionController.text.trim();
+
     if (prompt.isEmpty) {
+      setState(() => _errorMessage = 'الرجاء كتابة وصف الفيديو أولاً');
+      return;
+    }
+    if (token.isEmpty) {
+      setState(() => _errorMessage = 'الرجاء إدخال Replicate API Token');
+      return;
+    }
+    if (version.isEmpty && !modelSlug.contains('/')) {
       setState(() {
-        _errorMessage = 'الرجاء كتابة وصف الفيديو أولاً';
+        _errorMessage =
+            'أدخل Model Slug بصيغة owner/model أو أدخل Version Hash';
       });
       return;
     }
@@ -53,92 +119,138 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
       _isGenerating = true;
       _errorMessage = null;
       _videoUrl = null;
-      _statusMessage = 'جاري فحص الاتصال وإرسال الطلب إلى الخادم...';
+      _statusMessage = 'جاري إرسال الطلب مباشرة إلى Replicate...';
     });
 
     try {
+      final uri = _buildCreatePredictionUri(modelSlug, version);
+      final body = <String, dynamic>{
+        'input': {'prompt': prompt},
+      };
+      if (version.isNotEmpty) {
+        body['version'] = version;
+      }
+
       final response = await http
           .post(
-            Uri.parse('$baseUrl/api/videos/generate'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'prompt': prompt}),
+            uri,
+            headers: _replicateHeaders(token, preferWait: true),
+            body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 90));
 
-      final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final data =
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
 
-      if (response.statusCode != 200 && response.statusCode != 202) {
-        throw Exception(data['error'] ?? data['detail'] ?? 'فشل بدء توليد الفيديو');
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw Exception(
+          data['detail'] ??
+              data['error'] ??
+              'فشل إنشاء Prediction (${response.statusCode})',
+        );
       }
 
-      final jobId = data['jobId']?.toString();
-      if (jobId == null || jobId.isEmpty) {
-        throw Exception('لم يُرجع الخادم رقم الطلب (jobId)');
+      final status = data['status']?.toString().toLowerCase() ?? '';
+      final immediateUrl = _extractVideoUrl(data);
+      if (status == 'succeeded' && immediateUrl != null) {
+        await _initializeVideoPlayer(immediateUrl);
+        return;
       }
+      if (status == 'failed' || status == 'canceled') {
+        throw Exception(data['error']?.toString() ?? 'فشلت عملية التوليد');
+      }
+
+      final urls = data['urls'] as Map<String, dynamic>?;
+      final getUrl = urls?['get']?.toString();
+      final predictionId = data['id']?.toString();
+
+      final pollUri = Uri.parse(
+        getUrl ?? '$_predictionsUrl/$predictionId',
+      );
 
       setState(() {
-        _statusMessage = 'تم استلام الطلب، جاري إنشاء الفيديو...';
+        _statusMessage = 'تم إنشاء المهمة، جاري انتظار اكتمال الفيديو...';
       });
 
-      _startPolling(jobId);
+      _startPolling(pollUri, token);
     } on SocketException catch (e) {
       setState(() {
         _isGenerating = false;
         _statusMessage = null;
         _errorMessage =
-            'تعذر حل اسم الخادم أو الوصول للشبكة (DNS/Internet): ${e.message}. جرّب بيانات الجوال أو تفعيل Private DNS (dns.google).';
+            'تعذر الوصول للشبكة (DNS/Internet): ${e.message}. جرّب بيانات الجوال أو Private DNS.';
       });
     } catch (e) {
       setState(() {
         _isGenerating = false;
         _statusMessage = null;
-        _errorMessage = 'حدث خطأ أثناء الاتصال: $e';
+        _errorMessage = 'حدث خطأ أثناء الاتصال بـ Replicate: $e';
       });
     }
   }
 
-  void _startPolling(String jobId) {
+  void _startPolling(Uri pollUri, String token) {
     _pollingTimer?.cancel();
+    var attempts = 0;
+
     _pollingTimer = Timer.periodic(const Duration(seconds: 5), (timer) async {
+      attempts++;
+      if (attempts > 120) {
+        timer.cancel();
+        if (!mounted) return;
+        setState(() {
+          _isGenerating = false;
+          _statusMessage = null;
+          _errorMessage = 'انتهت مهلة انتظار توليد الفيديو';
+        });
+        return;
+      }
+
       try {
         final response = await http
-            .get(Uri.parse('$baseUrl/api/videos/jobs/$jobId'))
+            .get(pollUri, headers: {'Authorization': 'Bearer $token'})
             .timeout(const Duration(seconds: 30));
 
-        final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-        if (response.statusCode != 200) {
-          throw Exception(data['error'] ?? 'تعذر جلب حالة الطلب');
+        final data =
+            jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw Exception(
+            data['detail'] ?? data['error'] ?? 'تعذر جلب حالة Prediction',
+          );
         }
 
-        final status = data['status']?.toString() ?? 'unknown';
+        final status = data['status']?.toString().toLowerCase() ?? 'unknown';
 
         if (status == 'succeeded') {
           timer.cancel();
-          final url = data['videoUrl']?.toString();
+          final url = _extractVideoUrl(data);
           if (url == null || url.isEmpty) {
+            if (!mounted) return;
             setState(() {
               _isGenerating = false;
               _statusMessage = null;
-              _errorMessage = 'اكتملت المعالجة لكن لم يتم العثور على رابط الفيديو';
+              _errorMessage = 'اكتملت المعالجة لكن لم يُعثر على رابط الفيديو';
             });
             return;
           }
-
           await _initializeVideoPlayer(url);
         } else if (status == 'failed' || status == 'canceled') {
           timer.cancel();
+          if (!mounted) return;
           setState(() {
             _isGenerating = false;
             _statusMessage = null;
             _errorMessage = data['error']?.toString() ?? 'فشل توليد الفيديو';
           });
         } else {
+          if (!mounted) return;
           setState(() {
-            _statusMessage = 'حالة المعالجة: $status ...';
+            _statusMessage = 'حالة Replicate: $status ...';
           });
         }
       } catch (e) {
         timer.cancel();
+        if (!mounted) return;
         setState(() {
           _isGenerating = false;
           _statusMessage = null;
@@ -217,9 +329,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
       );
     } finally {
       if (mounted) {
-        setState(() {
-          _isSaving = false;
-        });
+        setState(() => _isSaving = false);
       }
     }
   }
@@ -228,7 +338,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('صانع الفيديو بالذكاء الاصطناعي'),
+        title: const Text('صانع الفيديو (Replicate مباشر)'),
         centerTitle: true,
       ),
       body: SafeArea(
@@ -237,6 +347,46 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              TextField(
+                controller: _modelSlugController,
+                decoration: InputDecoration(
+                  labelText: 'Model Slug (owner/model)',
+                  hintText: 'مثال: minimax/video-01',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _versionController,
+                decoration: InputDecoration(
+                  labelText: 'Version Hash (اختياري)',
+                  hintText: 'اتركه فارغاً لاستخدام النموذج الرسمي أعلاه',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _apiTokenController,
+                obscureText: _obscureToken,
+                decoration: InputDecoration(
+                  labelText: 'Replicate API Token (r8_...)',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      _obscureToken ? Icons.visibility : Icons.visibility_off,
+                    ),
+                    onPressed: () =>
+                        setState(() => _obscureToken = !_obscureToken),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
               TextField(
                 controller: _promptController,
                 maxLines: 4,
@@ -272,10 +422,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
                     color: Colors.deepPurple.withOpacity(0.18),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Text(
-                    _statusMessage!,
-                    textAlign: TextAlign.center,
-                  ),
+                  child: Text(_statusMessage!, textAlign: TextAlign.center),
                 ),
               if (_errorMessage != null) ...[
                 const SizedBox(height: 12),
@@ -292,7 +439,8 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
                   ),
                 ),
               ],
-              if (_videoController != null && _videoController!.value.isInitialized) ...[
+              if (_videoController != null &&
+                  _videoController!.value.isInitialized) ...[
                 const SizedBox(height: 24),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(14),
