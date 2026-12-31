@@ -16,27 +16,24 @@ class VideoGeneratorScreen extends StatefulWidget {
 }
 
 class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
+  // إعدادات Replicate الداخلية (غير ظاهرة للمستخدم)
+  // استبدل القيمة الافتراضية بتوكن Replicate الصحيح (يبدأ بـ r8_) أو مرّره عبر --dart-define
   static const String _defaultApiToken =
       'R8_O5MeZ0md3rGkhL8Re5xMBYVr6laYuCF2vug0B';
-  static const String _envApiToken = String.fromEnvironment(
+  static const String _apiToken = String.fromEnvironment(
     'REPLICATE_API_TOKEN',
     defaultValue: _defaultApiToken,
   );
+  static const String _modelSlug = 'minimax/video-01';
+  static const String _versionHash = '';
   static const String _predictionsUrl =
       'https://api.replicate.com/v1/predictions';
 
   final TextEditingController _promptController = TextEditingController();
-  final TextEditingController _apiTokenController =
-      TextEditingController(text: _envApiToken);
-  final TextEditingController _modelSlugController =
-      TextEditingController(text: 'minimax/video-01');
-  final TextEditingController _versionController = TextEditingController();
-
   VideoPlayerController? _videoController;
 
   bool _isGenerating = false;
   bool _isSaving = false;
-  bool _obscureToken = true;
   String? _statusMessage;
   String? _errorMessage;
   String? _videoUrl;
@@ -47,34 +44,21 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
     _pollingTimer?.cancel();
     _videoController?.dispose();
     _promptController.dispose();
-    _apiTokenController.dispose();
-    _modelSlugController.dispose();
-    _versionController.dispose();
     super.dispose();
   }
 
-  Map<String, String> _replicateHeaders(String token, {bool preferWait = false}) {
-    final headers = <String, String>{
-      'Authorization': 'Bearer $token',
-      'Content-Type': 'application/json',
-    };
-    if (preferWait) {
-      headers['Prefer'] = 'wait=60';
-    }
-    return headers;
-  }
+  Map<String, String> _replicateHeaders() => {
+        'Authorization': 'Bearer $_apiToken',
+        'Content-Type': 'application/json',
+      };
 
-  Uri _buildCreatePredictionUri(String modelSlug, String version) {
-    if (version.isNotEmpty) {
+  Uri _buildCreatePredictionUri() {
+    if (_versionHash.isNotEmpty) {
       return Uri.parse(_predictionsUrl);
     }
-    final cleanSlug = modelSlug.trim().replaceAll(RegExp(r'^/+|/+$'), '');
-    if (cleanSlug.contains('/')) {
-      return Uri.parse(
-        'https://api.replicate.com/v1/models/$cleanSlug/predictions',
-      );
-    }
-    return Uri.parse(_predictionsUrl);
+    return Uri.parse(
+      'https://api.replicate.com/v1/models/$_modelSlug/predictions',
+    );
   }
 
   String? _extractVideoUrl(Map<String, dynamic> data) {
@@ -91,23 +75,8 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
 
   Future<void> _generateVideo() async {
     final prompt = _promptController.text.trim();
-    final token = _apiTokenController.text.trim();
-    final modelSlug = _modelSlugController.text.trim();
-    final version = _versionController.text.trim();
-
     if (prompt.isEmpty) {
       setState(() => _errorMessage = 'الرجاء كتابة وصف الفيديو أولاً');
-      return;
-    }
-    if (token.isEmpty) {
-      setState(() => _errorMessage = 'الرجاء إدخال Replicate API Token');
-      return;
-    }
-    if (version.isEmpty && !modelSlug.contains('/')) {
-      setState(() {
-        _errorMessage =
-            'أدخل Model Slug بصيغة owner/model أو أدخل Version Hash';
-      });
       return;
     }
 
@@ -119,25 +88,25 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
       _isGenerating = true;
       _errorMessage = null;
       _videoUrl = null;
-      _statusMessage = 'جاري إرسال الطلب مباشرة إلى Replicate...';
+      _statusMessage = 'جاري إرسال الطلب...';
     });
 
     try {
-      final uri = _buildCreatePredictionUri(modelSlug, version);
+      final uri = _buildCreatePredictionUri();
       final body = <String, dynamic>{
         'input': {'prompt': prompt},
       };
-      if (version.isNotEmpty) {
-        body['version'] = version;
+      if (_versionHash.isNotEmpty) {
+        body['version'] = _versionHash;
       }
 
       final response = await http
           .post(
             uri,
-            headers: _replicateHeaders(token, preferWait: true),
+            headers: _replicateHeaders(),
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 90));
+          .timeout(const Duration(seconds: 30));
 
       final data =
           jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
@@ -146,7 +115,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
         throw Exception(
           data['detail'] ??
               data['error'] ??
-              'فشل إنشاء Prediction (${response.statusCode})',
+              'فشل بدء توليد الفيديو (${response.statusCode})',
         );
       }
 
@@ -169,27 +138,33 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
       );
 
       setState(() {
-        _statusMessage = 'تم إنشاء المهمة، جاري انتظار اكتمال الفيديو...';
+        _statusMessage = 'تم استلام الطلب، جاري إنشاء الفيديو...';
       });
 
-      _startPolling(pollUri, token);
+      _startPolling(pollUri);
     } on SocketException catch (e) {
       setState(() {
         _isGenerating = false;
         _statusMessage = null;
         _errorMessage =
-            'تعذر الوصول للشبكة (DNS/Internet): ${e.message}. جرّب بيانات الجوال أو Private DNS.';
+            'تعذر الوصول للشبكة: ${e.message}. تأكد من اتصال الإنترنت.';
+      });
+    } on TimeoutException {
+      setState(() {
+        _isGenerating = false;
+        _statusMessage = null;
+        _errorMessage = 'انتهت مهلة إرسال الطلب، حاول مرة أخرى.';
       });
     } catch (e) {
       setState(() {
         _isGenerating = false;
         _statusMessage = null;
-        _errorMessage = 'حدث خطأ أثناء الاتصال بـ Replicate: $e';
+        _errorMessage = 'حدث خطأ أثناء الاتصال: $e';
       });
     }
   }
 
-  void _startPolling(Uri pollUri, String token) {
+  void _startPolling(Uri pollUri) {
     _pollingTimer?.cancel();
     var attempts = 0;
 
@@ -208,14 +183,14 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
 
       try {
         final response = await http
-            .get(pollUri, headers: {'Authorization': 'Bearer $token'})
+            .get(pollUri, headers: {'Authorization': 'Bearer $_apiToken'})
             .timeout(const Duration(seconds: 30));
 
         final data =
             jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
         if (response.statusCode < 200 || response.statusCode >= 300) {
           throw Exception(
-            data['detail'] ?? data['error'] ?? 'تعذر جلب حالة Prediction',
+            data['detail'] ?? data['error'] ?? 'تعذر جلب حالة الطلب',
           );
         }
 
@@ -245,7 +220,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
         } else {
           if (!mounted) return;
           setState(() {
-            _statusMessage = 'حالة Replicate: $status ...';
+            _statusMessage = 'جاري المعالجة ($status)...';
           });
         }
       } catch (e) {
@@ -338,7 +313,7 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('صانع الفيديو (Replicate مباشر)'),
+        title: const Text('صانع الفيديو بالذكاء الاصطناعي'),
         centerTitle: true,
       ),
       body: SafeArea(
@@ -347,46 +322,6 @@ class _VideoGeneratorScreenState extends State<VideoGeneratorScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextField(
-                controller: _modelSlugController,
-                decoration: InputDecoration(
-                  labelText: 'Model Slug (owner/model)',
-                  hintText: 'مثال: minimax/video-01',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _versionController,
-                decoration: InputDecoration(
-                  labelText: 'Version Hash (اختياري)',
-                  hintText: 'اتركه فارغاً لاستخدام النموذج الرسمي أعلاه',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _apiTokenController,
-                obscureText: _obscureToken,
-                decoration: InputDecoration(
-                  labelText: 'Replicate API Token (r8_...)',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  suffixIcon: IconButton(
-                    icon: Icon(
-                      _obscureToken ? Icons.visibility : Icons.visibility_off,
-                    ),
-                    onPressed: () =>
-                        setState(() => _obscureToken = !_obscureToken),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
               TextField(
                 controller: _promptController,
                 maxLines: 4,
